@@ -644,17 +644,23 @@ wait_stand_ready() {
   section "Готовность стенда (arm=$ARM)"
   wait_cluster_ready 600 && ok "Patroni: 3 ноды running/streaming, leader=$(leader_name)" \
     || { bad "кластер Patroni не собрался за 600с"; return 1; }
-  slot_st=""
-  for i in $(seq 1 75); do
-    slot_st=$(slot_field wal_status)
-    [[ "$slot_st" == "reserved" || "$slot_st" == "extended" ]] && break
-    sleep 4
-  done
-  [[ "$slot_st" == "reserved" || "$slot_st" == "extended" ]] && ok "слот: wal_status=$slot_st" \
-    || { bad "слот не готов (wal_status='$slot_st') за 300с"; return 1; }
-  local synced
-  synced=$(wait_slot_synced 600)
-  [[ -n "$synced" ]] && ok "слот synced на standby ($synced)" || bad "слот не synced за 600с"
+  if [[ "$ARM" == "table-polling" ]]; then
+    # arm читает таблицу по курсору: слот и publication не используются,
+    # поэтому проверки готовности слота к ней неприменимы.
+    ok "слот: не используется (arm table-polling читает таблицу по курсору)"
+  else
+    slot_st=""
+    for i in $(seq 1 75); do
+      slot_st=$(slot_field wal_status)
+      [[ "$slot_st" == "reserved" || "$slot_st" == "extended" ]] && break
+      sleep 4
+    done
+    [[ "$slot_st" == "reserved" || "$slot_st" == "extended" ]] && ok "слот: wal_status=$slot_st" \
+      || { bad "слот не готов (wal_status='$slot_st') за 300с"; return 1; }
+    local synced
+    synced=$(wait_slot_synced 600)
+    [[ -n "$synced" ]] && ok "слот synced на standby ($synced)" || bad "слот не synced за 600с"
+  fi
   wait_kafka_healthy 300 && ok "Kafka: брокер healthy" || { bad "Kafka не healthy"; return 1; }
   for i in $(seq 1 3); do wait_validator_ready && break; sleep 5; done
   [[ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 4 "$VBASE/ready")" == "200" ]] \

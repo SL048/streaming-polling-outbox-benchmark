@@ -49,14 +49,13 @@ scrape_configs:
     static_configs:
       - targets: ['cdc-walv6:8080']
 
+  # CDC table-polling (arm SQL-чтения outbox-таблицы по курсору; профили взаимоисключающие)
+  - job_name: cdc-table-polling
+    static_configs:
+      - targets: ['cdc-table-polling:8080']
+
   # Валидатор доставки: потребление topic, валидации прогонов, состояние.
   # Детализация по прогонам — через HTTP API валидатора, не через метрики.
-  - job_name: cdc-table-polling
-  static_configs:
-  - targets: ['cdc-table-polling:8080']
-  metrics_path: /metrics
-  scrape_interval: 5s
-
-- job_name: kafka-validator
+  - job_name: kafka-validator
     static_configs:
       - targets: ['kafka-validator:8080']
