@@ -27,6 +27,7 @@ PPOLL="http://localhost:${CDC_POLLING_HTTP_PORT:-18081}"
 PSTREAM="http://localhost:${CDC_STREAMING_HTTP_PORT:-18082}"
 PCOMP="http://localhost:${CDC_COMPETING_HTTP_PORT:-18084}"
 PWALV6="http://localhost:${CDC_WALV6_HTTP_PORT:-18086}"
+PTABLEPOLLING="http://localhost:${CDC_TABLE_POLLING_HTTP_PORT:-18085}"
 
 RUN_ID=${1:?usage: collect-results.sh RUN_ID [--arm auto|polling|streaming|competing|walv6] [--notes "..."] [--out DIR]}
 ARM=auto
@@ -64,8 +65,9 @@ if [[ "$ARM" == "auto" ]]; then
   stream_code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 4 "$PSTREAM/api/cdc/state" || true)
   comp_code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 4 "$PCOMP/api/cdc/state" || true)
   walv6_code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 4 "$PWALV6/api/cdc/state" || true)
+  tp_code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 4 "$PTABLEPOLLING/api/cdc/state" || true)
   up_cnt=0
-  for c in "$poll_code" "$stream_code" "$comp_code" "$walv6_code"; do [[ "$c" == "200" ]] && up_cnt=$((up_cnt+1)); done
+  for c in "$poll_code" "$stream_code" "$comp_code" "$walv6_code" "$tp_code"; do [[ "$c" == "200" ]] && up_cnt=$((up_cnt+1)); done
   if [[ "$up_cnt" -gt 1 ]]; then
     echo "ERROR: отвечают НЕСКОЛЬКО CDC-сервисов — профили взаимоисключающие. Укажите --arm." >&2
     exit 2
@@ -73,8 +75,9 @@ if [[ "$ARM" == "auto" ]]; then
   elif [[ "$stream_code" == "200" ]]; then ARM=streaming
   elif [[ "$comp_code" == "200" ]]; then ARM=competing
   elif [[ "$walv6_code" == "200" ]]; then ARM=walv6
+  elif [[ "$tp_code" == "200" ]]; then ARM=table-polling
   else
-    echo "ERROR: ни один CDC не отвечает ($PPOLL / $PSTREAM / $PCOMP / $PWALV6). Запустите профиль и повторите." >&2
+    echo "ERROR: ни один CDC не отвечает ($PPOLL / $PSTREAM / $PCOMP / $PWALV6 / $PTABLEPOLLING). Запустите профиль и повторите." >&2
     exit 2
   fi
 fi
@@ -82,6 +85,7 @@ CBASE="$PPOLL"
 [[ "$ARM" == "streaming" ]] && CBASE="$PSTREAM"
 [[ "$ARM" == "competing" ]] && CBASE="$PCOMP"
 [[ "$ARM" == "walv6" ]] && CBASE="$PWALV6"
+[[ "$ARM" == "table-polling" ]] && CBASE="$PTABLEPOLLING"
 curl -s --max-time 8 "$CBASE/api/cdc/state" -o /tmp/cr-cdc-state.json
 python3 -c "import json; json.load(open('/tmp/cr-cdc-state.json'))" 2>/dev/null || { echo "ERROR: /api/cdc/state недоступен ($CBASE)" >&2; exit 2; }
 echo "== arm: $ARM ($CBASE)"
@@ -275,15 +279,20 @@ json.dump(result, open(os.path.join(out_dir, "result.json"), "w"),
 lo, hi = start_s - 30, end_s + 30
 step = 5
 
+# Префикс метрик: имя OTel-метра cdc_<arm>.* превращается в cdc_<arm>_*;
+# у arm table-polling метры названы cdc_table_polling.* (дефис в имени недопустим).
+prefix = "cdc_table_polling" if arm == "table-polling" else f"cdc_{arm}"
+job = f"cdc-{arm}"
+
 series = [  # (колонка CSV, PromQL)
     ("writer_messages_written", 'writer_messages_written_total{job="writer"}'),
     ("writer_commit_sum_ms", 'writer_commit_duration_milliseconds_sum{job="writer"}'),
-    ("cdc_messages_delivered", f'cdc_{arm}_messages_delivered_total{{job="cdc-{arm}"}}'),
-    ("cdc_e2e_sum_ms", f'cdc_{arm}_e2e_latency_milliseconds_sum{{job="cdc-{arm}"}}'),
-    ("cdc_e2e_count", f'cdc_{arm}_e2e_latency_milliseconds_count{{job="cdc-{arm}"}}'),
-    ("cdc_wal_lag_bytes", f'cdc_{arm}_wal_lag_bytes'),
-    ("cdc_confirmed_lsn", f'cdc_{arm}_confirmed_lsn'),
-    ("cdc_state", f'cdc_{arm}_state'),
+    ("cdc_messages_delivered", f'{prefix}_messages_delivered_total{{job="{job}"}}'),
+    ("cdc_e2e_sum_ms", f'{prefix}_e2e_latency_milliseconds_sum{{job="{job}"}}'),
+    ("cdc_e2e_count", f'{prefix}_e2e_latency_milliseconds_count{{job="{job}"}}'),
+    ("cdc_wal_lag_bytes", f'{prefix}_wal_lag_bytes'),
+    ("cdc_confirmed_lsn", f'{prefix}_confirmed_lsn'),
+    ("cdc_state", f'{prefix}_state'),
     # Ряды postgres-exporter / kafka-exporter / cAdvisor исключены: эти коллекторы
     # в бенчмарк-стенде не поднимаются (см. docker-compose.yml), метрик не существует.
     # wal_lag/confirmed_lsn у competing пустые (arm без слота) — колонки остаются,

@@ -37,7 +37,7 @@ public sealed class ValidationVerdict
     public int MissingWrittenIdsCount { get; set; }
 
     /// <summary>Первые 20 отсутствующих id (полный список не влезает в ответ при массовой потере).</summary>
-    public List<Guid> MissingWrittenIdsSample { get; set; } = new();
+    public List<string> MissingWrittenIdsSample { get; set; } = new();
 
     /// <summary>Неопределённые коммиты Writer, которые ДОСТАВЛЕНЫ (commit всё-таки был).</summary>
     public int AmbiguousDeliveredCount { get; set; }
@@ -52,7 +52,7 @@ public sealed class ValidationVerdict
     /// </summary>
     public int UnexpectedExtraIdsCount { get; set; }
 
-    public List<Guid> UnexpectedExtraIdsSample { get; set; } = new();
+    public List<string> UnexpectedExtraIdsSample { get; set; } = new();
 
     /// <summary>Снапшот CDC-сервиса на момент валидации (какой arm запущен, «подтверждено CDC»); null если ни один не отвечает.</summary>
     public CdcSnapshot? Cdc { get; set; }

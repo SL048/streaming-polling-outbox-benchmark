@@ -62,4 +62,12 @@ public static class WriteModes
     public const string InsertDelete = "insertDelete";
     public const string InsertOnly = "insertOnly";
     public const string WalEmit = "walEmit";
+
+    /// <summary>
+    /// Вставка без удаления в public.outbox_messages_polling; id выдаёт БД
+    /// (GENERATED ALWAYS AS IDENTITY), писатель получает их из RETURNING уже
+    /// после вставки. Читает строки arm table-polling по курсору
+    /// (transaction_id, id).
+    /// </summary>
+    public const string InsertOnlyPolling = "insertOnlyPolling";
 }

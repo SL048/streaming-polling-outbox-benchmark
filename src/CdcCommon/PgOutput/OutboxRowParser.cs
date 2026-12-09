@@ -94,7 +94,7 @@ public static class OutboxRowParser
                 $"запрещённый topic '{topic}' в outbox-строке (допустим только '{AllowedTopic}'; xid={xid})");
 
         var createdAtUtc = ParseTimestamp(createdAt, xid);
-        return new OutboxEvent(idValue, topic, body, createdAtUtc, Lsn.Zero, xid);
+        return new OutboxEvent(idValue.ToString(), topic, body, createdAtUtc, Lsn.Zero, xid);
     }
 
     /// <summary>

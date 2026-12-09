@@ -170,5 +170,5 @@ public sealed class PgOutputSessionDecoder
         string.Equals(relation.Namespace, OutboxRowParser.OutboxSchema, StringComparison.Ordinal) &&
         string.Equals(relation.RelationName, OutboxRowParser.OutboxTable, StringComparison.Ordinal);
 
-    private sealed record PendingEvent(Guid Id, string Topic, string BodyJson, DateTimeOffset CreatedAtUtc);
+    private sealed record PendingEvent(string Id, string Topic, string BodyJson, DateTimeOffset CreatedAtUtc);
 }

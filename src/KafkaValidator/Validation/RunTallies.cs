@@ -15,11 +15,12 @@ public sealed record RunSummary(
 /// <summary>
 /// Полный снимок прогона с множеством id — для сверки с ожидаемым набором
 /// (VerdictComputer). Отдаётся только наружу из-под lock реестра.
+/// id — строка (UUID у слотовых arm, десятичный bigint у table-polling).
 /// </summary>
 public sealed record RunDetail(
     Guid RunId,
     long Records,
-    IReadOnlySet<Guid> UniqueIds,
+    IReadOnlySet<string> UniqueIds,
     DateTimeOffset FirstSeenUtc,
     DateTimeOffset LastSeenUtc);
 
@@ -30,7 +31,7 @@ public sealed record RunDetail(
 /// </summary>
 internal sealed class RunTallies
 {
-    private readonly HashSet<Guid> _ids = new();
+    private readonly HashSet<string> _ids = new(StringComparer.Ordinal);
 
     public RunTallies(Guid runId) => RunId = runId;
 
@@ -42,7 +43,7 @@ internal sealed class RunTallies
 
     public DateTimeOffset LastSeenUtc { get; private set; }
 
-    public void Record(Guid messageId, DateTimeOffset nowUtc)
+    public void Record(string messageId, DateTimeOffset nowUtc)
     {
         Records++;
         _ids.Add(messageId);

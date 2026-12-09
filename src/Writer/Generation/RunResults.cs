@@ -66,9 +66,14 @@ public sealed class RunResults
     /// <summary>Первые 20 ошибок прогона (полный счёт — в метриках).</summary>
     public List<string> Errors { get; set; } = new();
 
-    [JsonIgnore] public List<Guid> WrittenIds { get; } = new();
-    [JsonIgnore] public List<Guid> AmbiguousIds { get; } = new();
-    [JsonIgnore] public List<Guid> FailedIds { get; } = new();
+    /// <summary>
+    /// Идентификаторы строк: у слотовых arm — UUID (клиентские), у table-polling —
+    /// десятичный bigint, полученный из RETURNING уже после вставки. Строка — чтобы
+    /// валидатор сравнивал id разных арм'ов одним кодом.
+    /// </summary>
+    [JsonIgnore] public List<string> WrittenIds { get; } = new();
+    [JsonIgnore] public List<string> AmbiguousIds { get; } = new();
+    [JsonIgnore] public List<string> FailedIds { get; } = new();
 }
 
 /// <summary>Ожидаемый набор id прогона для KafkaValidator (requirements.md раздел 15).</summary>
@@ -77,6 +82,6 @@ public sealed record RunIdsDto(
     int WrittenCount,
     int AmbiguousCount,
     int FailedCount,
-    List<Guid> WrittenIds,
-    List<Guid> AmbiguousIds,
-    List<Guid> FailedIds);
+    List<string> WrittenIds,
+    List<string> AmbiguousIds,
+    List<string> FailedIds);

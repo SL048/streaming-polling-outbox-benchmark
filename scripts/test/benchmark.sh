@@ -16,7 +16,7 @@
 #
 # Использование:
 #   scripts/test/benchmark.sh --cycle all                     # A(polling)+wipe+B(streaming)+wipe+C(competing)
-#   scripts/test/benchmark.sh --cycle polling|streaming|competing  # один цикл (polling завершится wipe)
+#   scripts/test/benchmark.sh --cycle polling|streaming|competing|walv6|table-polling  # один цикл (polling завершится wipe)
 #   Опции: --skip-wipe   не делать начальный wipe (стенд уже чистый/поднят под этот arm)
 #          --only s1,s3  подмножество сценариев (имена без суффиксов, см. SCENARIOS)
 # Артефакты: results/raw/<stamp>-benchmark-<arm>/{benchmark-report.json, docker-stats.csv,
@@ -39,6 +39,7 @@ PPORT="${CDC_POLLING_HTTP_PORT:-18081}"
 SPORT="${CDC_STREAMING_HTTP_PORT:-18082}"
 CPORT="${CDC_COMPETING_HTTP_PORT:-18084}"
 WV6PORT="${CDC_WALV6_HTTP_PORT:-18086}"
+TPPORT="${CDC_TABLE_POLLING_HTTP_PORT:-18085}"
 
 CYCLE_ARG="all"
 SKIP_WIPE=0
@@ -51,8 +52,8 @@ while [[ $# -gt 0 ]]; do
     *) echo "неизвестный аргумент: $1"; exit 1 ;;
   esac
 done
-[[ "$CYCLE_ARG" == all || "$CYCLE_ARG" == polling || "$CYCLE_ARG" == streaming || "$CYCLE_ARG" == competing || "$CYCLE_ARG" == walv6 ]] \
-  || { echo "--cycle должен быть all|polling|streaming|competing|walv6"; exit 1; }
+[[ "$CYCLE_ARG" == all || "$CYCLE_ARG" == polling || "$CYCLE_ARG" == streaming || "$CYCLE_ARG" == competing || "$CYCLE_ARG" == walv6 || "$CYCLE_ARG" == table-polling ]] \
+  || { echo "--cycle должен быть all|polling|streaming|competing|walv6|table-polling"; exit 1; }
 
 ARM=""; CDC_PORT=""   # ha-common.sh требует их после source
 source scripts/test/ha-common.sh
@@ -99,6 +100,12 @@ spec_for_arm() { # spec-json → spec-json для текущего ARM
   fi
   if [[ "$ARM" == "walv6" ]]; then
     python3 -c 'import json,sys; d=json.loads(sys.argv[1]); d["writeMode"]="walEmit"; print(json.dumps(d))' "$1"
+    return 0
+  fi
+  if [[ "$ARM" == "table-polling" ]]; then
+    # arm table-polling: Writer вставляет строки без id, id выдаёт БД и они
+    # возвращаются через RETURNING уже после вставки (см. 09-cdc-table-polling.sql).
+    python3 -c 'import json,sys; d=json.loads(sys.argv[1]); d["writeMode"]="insertOnlyPolling"; print(json.dumps(d))' "$1"
     return 0
   fi
   echo "$1"
@@ -793,6 +800,7 @@ cycle_labels = {
     "streaming": "B (streaming)",
     "competing": "C (competing)",
     "walv6": "D (walv6)",
+    "table-polling": "E (table-polling)",
 }
 report = {
     "schema": "streaming-polling-outbox/benchmark/v1",
@@ -844,6 +852,7 @@ run_cycle() { # arm
     streaming) CDC_PORT=$SPORT;   ARM_LABEL="B" ;;
     competing) CDC_PORT=$CPORT;   ARM_LABEL="C" ;;
     walv6)     CDC_PORT=$WV6PORT; ARM_LABEL="D" ;;
+    table-polling) CDC_PORT=$TPPORT; ARM_LABEL="E" ;;
     *)         CDC_PORT=$SPORT;   ARM_LABEL="?" ;;
   esac
   CYCLE_STAMP=$(date +%Y-%m-%dT%H:%M:%S)
@@ -900,7 +909,7 @@ run_cycle() { # arm
 arms_summary() {
   python3 <<'PY'
 import json, os
-known = ("polling", "competing", "streaming", "walv6")
+known = ("polling", "competing", "streaming", "walv6", "table-polling")
 arms = {}
 for arm in known:
     path = f"results/benchmark/benchmark-{arm}.json"
@@ -987,6 +996,10 @@ fi
 if [[ "$CYCLE_ARG" == "all" || "$CYCLE_ARG" == "walv6" ]]; then
   [[ "$CYCLE_ARG" == "all" ]] && SKIP_WIPE=0
   run_cycle walv6
+fi
+if [[ "$CYCLE_ARG" == "all" || "$CYCLE_ARG" == "table-polling" ]]; then
+  [[ "$CYCLE_ARG" == "all" ]] && SKIP_WIPE=0
+  run_cycle table-polling
 fi
 
 [[ "$CYCLE_ARG" == "all" ]] && { section "Сводка всех arm"; arms_summary; }

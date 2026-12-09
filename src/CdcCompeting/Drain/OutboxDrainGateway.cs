@@ -66,7 +66,7 @@ public sealed class OutboxDrainGateway : IAsyncDisposable
                 while (await reader.ReadAsync(ct))
                 {
                     messages.Add(new OutboxEvent(
-                        Id: reader.GetGuid(0),
+                        Id: reader.GetGuid(0).ToString(),
                         Topic: reader.GetString(1),
                         BodyJson: reader.GetString(2), // jsonb → текст json (маппинг Npgsql по умолчанию)
                         CreatedAtUtc: reader.GetFieldValue<DateTimeOffset>(3),

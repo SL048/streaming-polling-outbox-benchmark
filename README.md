@@ -17,6 +17,21 @@
 - **Чтение Polling** — `pg_logical_slot_peek_binary_changes()` + `pg_replication_slot_advance()` через SECURITY DEFINER-обёртки `cdc.peek_outbox_changes()` / `cdc.advance_outbox_slot()`, вызываются от пользователя `sys_app` **без** атрибута REPLICATION (прямой вызов этих функций требует привилегии REPLICATION, которую прикладному пользователю не даём).
 - **Чтение Streaming** — чтение напрямую из слота репликации через Npgsql (`PgOutputReplicationSlot`, pgoutput) от пользователя `sys_replication` с атрибутом REPLICATION.
 - **Чтение Competing** — как и задумано: N независимых воркеров в одном сервисе (по умолчанию 10 × пачка 10000; свип показал 10×5000 в пределах шума — см. «Выводы») забирают пачки `DELETE … FOR UPDATE SKIP LOCKED … RETURNING` от отдельной роли `sys_drainer`, COMMIT только после Kafka delivery пачки (at-least-once), слот не используется вовсе.
+- **Чтение table-polling** — SQL-чтение outbox-таблицы по курсору `(transaction_id, id)` с отсечкой `pg_snapshot_xmin`; id строк выдаёт БД (`bigint`), состояние читателя — три поля курсора + `updated_at`; слот не используется (см. «Арм'а табличного чтения»).
+
+### Арм'а табличного чтения (`table-polling`)
+
+Дополнительная arm'а (`--profile table-polling`, `--cycle table-polling`): вместо слота
+сервис читает outbox-таблицу SQL-запросом по курсору `(transaction_id, id)` с отсечкой
+`pg_snapshot_xmin` и сохраняет позицию только после подтверждённой доставки пачки
+(таблица `public.outbox_messages_polling`, состояние — `public.outbox_polling_state`).
+Идентификатор строки — `bigint`, его выдаёт БД; Writer в режиме `insertOnlyPolling`
+вставляет строки без id и получает их из `RETURNING` уже после вставки.
+
+Параллелизм этой арм'ы задаётся числом независимых таблиц/читателей; в стенде измеряется
+один читатель, а масштаб оценивается мультипликатором `×N` (допущение: читатели
+независимы и делят только PostgreSQL и Kafka). Правила сравнения, критерии приёмки и
+осознанные ограничения — `docs/requirements-table-polling-arm.md`.
 
 ## Результаты прогонов
 
