@@ -9,7 +9,8 @@ namespace CdcTablePolling.UnitTests;
 /// <summary>
 /// Контракт состояния arm'ы table-polling (docs/requirements-table-polling-arm.md):
 /// ровно три поля, Initialize/Advance, валидация монотонности внутри Advance,
-/// никаких приведений xid8 к тексту в SQL.
+/// никаких приведений xid8 к тексту в SQL; курсор читается сравнением строк
+/// с sentinel-парой (0, 0) для первого прохода.
 /// </summary>
 public sealed class OutboxPollingStateTests
 {
@@ -68,13 +69,17 @@ public sealed class OutboxPollingStateTests
     }
 
     [Fact]
-    public void BatchSql_OrdersByCursorAndCutsBySnapshotXmin()
+    public void BatchSql_UsesRowComparisonAndSnapshotXminCut()
     {
         var sql = ConstantOf(typeof(OutboxPollReader), "BatchSql");
 
         sql.ShouldContain("ORDER BY transaction_id, id");
         sql.ShouldContain("transaction_id < pg_snapshot_xmin(pg_current_snapshot())");
-        sql.ShouldContain("$1 IS NULL");
+        // Курсор — сравнение строк: только оно попадает в Index Cond составного индекса.
+        sql.ShouldContain("(transaction_id, id) > ($1, $2)");
+        // Nullable-ветка (три ветви через OR) удалена: планировщик не сводил её к диапазону
+        // и дрейп бэклога деградировал квадратично.
+        sql.ShouldNotContain("IS NULL");
     }
 
     [Fact]
