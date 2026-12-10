@@ -41,7 +41,7 @@ public sealed class WalSuperFrameDecoderTests
 
                 Envelope.TryParse(rec.Value, out var consumed).ShouldBeTrue();
                 consumed.ShouldNotBeNull();
-                consumed.Id.ShouldBe(packed.Ids[i]);
+                consumed.Id.ShouldBe(packed.Ids[i].ToString("D"));
                 consumed.Topic.ShouldBe("outbox.events");
                 consumed.TimestampUtc.UtcTicks.ShouldBe(rec.CreatedAtUtcTicks);
 

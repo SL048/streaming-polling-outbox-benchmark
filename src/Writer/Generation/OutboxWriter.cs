@@ -25,7 +25,8 @@ public sealed record BatchResult(
     double BatchDurationMs,
     double CommitDurationMs,
     string? FatalError = null,
-    string? LastTransientError = null);
+    string? LastTransientError = null,
+    IReadOnlyList<string>? ReturnedIds = null);
 
 /// <summary>
 /// Выполнение INSERT-батчей в public.outbox_messages от sys_writer.
@@ -225,8 +226,78 @@ public sealed class OutboxWriter : IAsyncDisposable
         }
     }
 
-    private static string BuildInsertSql(int rows)
+    private const string PollingTable = "public.outbox_messages_polling";
+
+    private static readonly ConcurrentDictionary<int, string> PollingSqlCache = new();
+
+    /// <summary>
+    /// Батч в public.outbox_messages_polling для arm table-polling: id выдаёт БД
+    /// (GENERATED ALWAYS AS IDENTITY), писатель id не передаёт и получает их из
+    /// RETURNING уже после вставки. Ретраев нет: при обрыве после commit'а ids
+    /// закоммиченных строк неизвестны (повтор вставит новые строки с новыми id),
+    /// поэтому повтор создал бы необнаружимые дубликаты — прогон с таким сбоем
+    /// перезапускается (BatchOutcome.Fatal).
+    /// </summary>
+    public async Task<BatchResult> WritePollingBatchAsync(OutboxMessage[] batch, CancellationToken hardCt)
     {
+        var sql = PollingSqlCache.GetOrAdd(batch.Length, BuildPollingInsertSql);
+        var totalSw = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            await using var conn = await _source.OpenConnectionAsync(hardCt);
+            await using var tx = await conn.BeginTransactionAsync(hardCt);
+
+            var ids = new List<string>(batch.Length);
+            await using (var insert = new NpgsqlCommand(sql, conn, tx))
+            {
+                AddPollingParameters(insert, batch);
+                await using var reader = await insert.ExecuteReaderAsync(hardCt);
+                while (await reader.ReadAsync(hardCt))
+                    ids.Add(reader.GetInt64(0).ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
+
+            var commitSw = System.Diagnostics.Stopwatch.StartNew();
+            await tx.CommitAsync(hardCt);
+            return new BatchResult(BatchOutcome.Committed, 1,
+                totalSw.Elapsed.TotalMilliseconds, commitSw.Elapsed.TotalMilliseconds, ReturnedIds: ids);
+        }
+        catch (OperationCanceledException) when (hardCt.IsCancellationRequested)
+        {
+            return new BatchResult(BatchOutcome.Cancelled, 1, totalSw.Elapsed.TotalMilliseconds, 0);
+        }
+        catch (Exception ex)
+        {
+            var detail = ex is PostgresException pg ? $"{pg.SqlState}: {pg.MessageText}" : ex.Message;
+            return new BatchResult(BatchOutcome.Fatal, 1, totalSw.Elapsed.TotalMilliseconds, 0,
+                FatalError: $"вставка в {PollingTable} не подтверждена, ids неизвестны (прогон перезапускается): {detail}");
+        }
+    }
+
+    private static string BuildPollingInsertSql(int rows)
+    {
+        var sb = new StringBuilder(64 + rows * 24)
+            .Append("INSERT INTO ").Append(PollingTable).Append(" (topic, body, created_at) VALUES ");
+        for (var i = 0; i < rows; i++)
+        {
+            if (i > 0) sb.Append(',');
+            var p = i * 3;
+            sb.Append("($").Append(p + 1).Append(", $").Append(p + 2).Append("::jsonb, $").Append(p + 3).Append(')');
+        }
+        return sb.Append(" RETURNING id").ToString();
+    }
+
+    private static void AddPollingParameters(NpgsqlCommand cmd, OutboxMessage[] batch)
+    {
+        // 3 параметра на строку (topic, body, created_at); id не передаётся — его выдаёт БД.
+        foreach (var m in batch)
+        {
+            cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = m.Topic });
+            cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Jsonb, TypedValue = m.BodyJson });
+            cmd.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { NpgsqlDbType = NpgsqlDbType.TimestampTz, TypedValue = m.CreatedAt });
+        }
+    }
+
+    private static string BuildInsertSql(int rows)    {
         var sb = new StringBuilder(96 + rows * 44)
             .Append("INSERT INTO public.outbox_messages (id, topic, body, created_at) VALUES ");
         for (var i = 0; i < rows; i++)

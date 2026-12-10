@@ -224,6 +224,7 @@ services:
       SYS_REPLICATION_PASSWORD: ${SYS_REPLICATION_PASSWORD:?set in .env}
       SYS_MONITOR_PASSWORD: ${SYS_MONITOR_PASSWORD:?set in .env}
       SYS_DRAINER_PASSWORD: ${SYS_DRAINER_PASSWORD:?set in .env}
+      SYS_POLL_READER_PASSWORD: ${SYS_POLL_READER_PASSWORD:?set in .env}
     volumes:
       - ./infrastructure/postgres/init:/init:ro
       - pgbouncer_config:/pgbouncer-config
@@ -236,7 +237,7 @@ services:
         until psql -h haproxy -U postgres -d postgres -tAc "SELECT pg_is_in_recovery()" 2>/dev/null | grep -q f; do
           sleep 2
         done
-        for f in /init/00-roles.sql /init/01-db-publication.sql /init/02-slot.sql /init/04-cdc-polling.sql /init/05-cdc-streaming.sql /init/06-monitoring.sql /init/07-cdc-competing.sql /init/08-cdc-walv6.sql; do
+        for f in /init/00-roles.sql /init/01-db-publication.sql /init/02-slot.sql /init/04-cdc-polling.sql /init/05-cdc-streaming.sql /init/06-monitoring.sql /init/07-cdc-competing.sql /init/08-cdc-walv6.sql /init/09-cdc-table-polling.sql; do
           echo "[init-db] Applying $$f"
           psql -v ON_ERROR_STOP=1 -h haproxy -U postgres -d postgres \
             -v sys_writer_password="$$SYS_WRITER_PASSWORD" \
@@ -244,6 +245,7 @@ services:
             -v sys_replication_password="$$SYS_REPLICATION_PASSWORD" \
             -v sys_monitor_password="$$SYS_MONITOR_PASSWORD" \
             -v sys_drainer_password="$$SYS_DRAINER_PASSWORD" \
+            -v sys_poll_reader_password="$$SYS_POLL_READER_PASSWORD" \
             -f "$$f"
         done
         # 03 выполняется на каждой ноде напрямую (реплики недоступны через HAProxy)
@@ -263,6 +265,7 @@ services:
           printf '"sys_app" "%s"\n' "$$SYS_APP_PASSWORD"
           printf '"sys_replication" "%s"\n' "$$SYS_REPLICATION_PASSWORD"
           printf '"sys_drainer" "%s"\n' "$$SYS_DRAINER_PASSWORD"
+          printf '"sys_poll_reader" "%s"\n' "$$SYS_POLL_READER_PASSWORD"
         } > /pgbouncer-config/userlist.txt
         chmod 644 /pgbouncer-config/userlist.txt
         echo "[init-db] Bootstrap complete."
@@ -550,6 +553,46 @@ services:
       kafka-init: {condition: service_completed_successfully}
 
   # ---------- CDC WalV6 (безтабличный pg_logical_emit_message + SuperFrame) ----------
+
+  cdc-table-polling:
+    profiles: ["table-polling"]
+    build:
+      context: ./src
+      dockerfile: CdcTablePolling/Dockerfile
+    image: streaming-polling-outbox/cdc-table-polling:net8.0
+    environment:
+      ASPNETCORE_URLS: http://+:8080
+      CDCTABLEPOLLING__CONNECTION__MODE: ${CDC_TABLE_POLLING_CONNECTION_MODE:-pgbouncer}
+      CDCTABLEPOLLING__CONNECTION__PGBOUNCER__HOST: pgbouncer
+      CDCTABLEPOLLING__CONNECTION__PGBOUNCER__PORT: "6432"
+      CDCTABLEPOLLING__CONNECTION__DIRECT__HOST: haproxy
+      CDCTABLEPOLLING__CONNECTION__DIRECT__PORT: "5432"
+      CDCTABLEPOLLING__CONNECTION__DATABASE__NAME: outbox
+      CDCTABLEPOLLING__CONNECTION__DATABASE__USERNAME: sys_poll_reader
+      CDCTABLEPOLLING__CONNECTION__DATABASE__PASSWORD: ${SYS_POLL_READER_PASSWORD:?set in .env}
+      CDCTABLEPOLLING__POLLING__BATCHSIZE: ${CDC_TABLE_POLLING_BATCH_SIZE:-1000}
+      CDCTABLEPOLLING__POLLING__PARTITIONID: "0"
+      CDCTABLEPOLLING__KAFKA__BROKERS: kafka1:9092
+      CDCTABLEPOLLING__KAFKA__TOPIC: outbox.events
+      CDCTABLEPOLLING__KAFKA__BATCHSIZE: ${CDC_TABLE_POLLING_KAFKA_BATCH_SIZE:-1000}
+      CDCTABLEPOLLING__KAFKA__LINGERMS: ${CDC_KAFKA_LINGER_MS:-0}
+      CDCTABLEPOLLING__KAFKA__MESSAGETIMEOUTMS: "15000"
+    networks: [outbox-net]
+    ports:
+      - "${CDC_TABLE_POLLING_HTTP_PORT:-18085}:8080"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+    restart: unless-stopped
+    stop_grace_period: 30s
+    depends_on:
+      haproxy: {condition: service_healthy}
+      pgbouncer: {condition: service_healthy}
+      kafka1: {condition: service_healthy}
+      kafka-init: {condition: service_completed_successfully}
 
   cdc-walv6:
     profiles: ["walv6"]

@@ -241,6 +241,14 @@ public sealed class GenerationEngine : IHostedService
                     Interlocked.Add(ref ctx.DispatchedBytes, packed.TotalBodyBytes);
                     task = Task.Run(() => ExecuteWalEmitBatchAsync(ctx, packed));
                 }
+                else if (p.WriteMode == WriteModes.InsertOnlyPolling)
+                {
+                    // arm table-polling: id выдаёт БД, ids приходят из RETURNING после вставки
+                    var (messages, bytes) = MessageFactory.CreateBatch(p.RunId, size, p.MessageSizeBytes);
+                    Interlocked.Add(ref ctx.Dispatched, size);
+                    Interlocked.Add(ref ctx.DispatchedBytes, bytes);
+                    task = Task.Run(() => ExecutePollingBatchAsync(ctx, messages, bytes));
+                }
                 else
                 {
                     var (messages, bytes) = MessageFactory.CreateBatch(p.RunId, size, p.MessageSizeBytes);
@@ -269,7 +277,7 @@ public sealed class GenerationEngine : IHostedService
         try
         {
             var res = await _db.WritePackedFrameAsync(packed.WalFrameBytes, ctx.HardCts.Token, ctx.StopCts.Token);
-            RecordBatchOutcome(ctx, res, packed.Ids, packed.TotalBodyBytes);
+            RecordBatchOutcome(ctx, res, packed.Ids.Select(x => x.ToString()).ToArray(), packed.TotalBodyBytes);
         }
         catch (Exception ex)
         {
@@ -279,7 +287,7 @@ public sealed class GenerationEngine : IHostedService
                 ctx.Fatal = true;
                 ctx.FatalError ??= $"engine(walEmit): {ex.Message}";
                 ctx.Failed += packed.Ids.Length;
-                ctx.FailedIds.AddRange(packed.Ids);
+                ctx.FailedIds.AddRange(packed.Ids.Select(x => x.ToString()));
                 ctx.ErrorMessages.Add($"{DateTimeOffset.UtcNow:O} FATAL(engine): {Trunc(ex.Message)}");
             }
             _metrics.WriteErrors.Add(1, new KeyValuePair<string, object?>("reason", "fatal"));
@@ -296,7 +304,7 @@ public sealed class GenerationEngine : IHostedService
         {
             var res = await _db.WriteBatchAsync(
                 ctx.Profile.WriteMode == WriteModes.InsertOnly, messages, ctx.HardCts.Token, ctx.StopCts.Token);
-            var ids = messages.Select(m => m.Id).ToArray();
+            var ids = messages.Select(m => m.Id.ToString()).ToArray();
             RecordBatchOutcome(ctx, res, ids, bodyBytes);
         }
         catch (Exception ex)
@@ -308,7 +316,7 @@ public sealed class GenerationEngine : IHostedService
                 ctx.Fatal = true;
                 ctx.FatalError ??= $"engine(batch): {ex.Message}";
                 ctx.Failed += messages.Length;
-                ctx.FailedIds.AddRange(messages.Select(m => m.Id));
+                ctx.FailedIds.AddRange(messages.Select(m => m.Id.ToString()));
                 ctx.ErrorMessages.Add($"{DateTimeOffset.UtcNow:O} FATAL(engine): {Trunc(ex.Message)}");
             }
             _metrics.WriteErrors.Add(1, new KeyValuePair<string, object?>("reason", "fatal"));
@@ -319,8 +327,45 @@ public sealed class GenerationEngine : IHostedService
         }
     }
 
-    private void RecordBatchOutcome(RunContext ctx, BatchResult res, Guid[] ids, long bodyBytes)
+    private async Task ExecutePollingBatchAsync(RunContext ctx, OutboxMessage[] messages, long bodyBytes)
     {
+        try
+        {
+            var res = await _db.WritePollingBatchAsync(messages, ctx.HardCts.Token);
+            if (res.Outcome == BatchOutcome.Committed &&
+                (res.ReturnedIds is null || res.ReturnedIds.Count != messages.Length))
+            {
+                res = new BatchResult(BatchOutcome.Fatal, res.Attempts, res.BatchDurationMs, res.CommitDurationMs,
+                    FatalError: $"RETURNING вернул {res.ReturnedIds?.Count ?? 0} id на {messages.Length} строк");
+            }
+
+            // при сбое вставки ids неизвестны (их выдаёт БД) — считаем по числу сообщений батча
+            RecordBatchOutcome(ctx, res, res.ReturnedIds?.ToArray() ?? Array.Empty<string>(), bodyBytes,
+                countOverride: res.Outcome == BatchOutcome.Committed ? null : messages.Length);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Прогон {RunId}: необработанное исключение в ExecutePollingBatchAsync", ctx.Profile.RunId);
+            lock (ctx.Sync)
+            {
+                ctx.Fatal = true;
+                ctx.FatalError ??= $"engine(table-polling): {ex.Message}";
+                ctx.Failed += messages.Length;
+                ctx.ErrorMessages.Add($"{DateTimeOffset.UtcNow:O} FATAL(engine): {Trunc(ex.Message)}");
+            }
+            _metrics.WriteErrors.Add(1, new KeyValuePair<string, object?>("reason", "fatal"));
+        }
+        finally
+        {
+            ctx.Sem.Release();
+        }
+    }
+
+    private void RecordBatchOutcome(RunContext ctx, BatchResult res, string[] ids, long bodyBytes, int? countOverride = null)
+    {
+        // countOverride нужен для table-polling: при сбое вставки ids строк неизвестны
+        // (их выдаёт БД), но количество сообщений батча известно.
+        var count = countOverride ?? ids.Length;
         var reconnects = Math.Max(0, res.Attempts - 1);
         lock (ctx.Sync)
         {
@@ -330,7 +375,7 @@ public sealed class GenerationEngine : IHostedService
             {
                 case BatchOutcome.Committed:
                 case BatchOutcome.AlreadyCommitted:
-                    ctx.Written += ids.Length;
+                    ctx.Written += count;
                     ctx.Bytes += bodyBytes;
                     ctx.Commits++;
                     // у AlreadyCommitted реальная длительность commit прошлой попытки неизвестна —
@@ -338,19 +383,19 @@ public sealed class GenerationEngine : IHostedService
                     if (res.Outcome == BatchOutcome.Committed) ctx.CommitMs.Add(res.CommitDurationMs);
                     ctx.BatchMs.Add(res.BatchDurationMs);
                     ctx.WrittenIds.AddRange(ids);
-                    if (res.Outcome == BatchOutcome.AlreadyCommitted) ctx.AlreadyCommitted += ids.Length;
+                    if (res.Outcome == BatchOutcome.AlreadyCommitted) ctx.AlreadyCommitted += count;
                     if (res.LastTransientError is not null)
                         ctx.ErrorMessages.Add($"{DateTimeOffset.UtcNow:O} transient→resolved: {Trunc(res.LastTransientError)}");
                     break;
 
                 case BatchOutcome.Cancelled:
-                    ctx.Ambiguous += ids.Length;
+                    ctx.Ambiguous += count;
                     ctx.AmbiguousIds.AddRange(ids);
                     ctx.ErrorMessages.Add($"{DateTimeOffset.UtcNow:O} AMBIGUOUS (остановка в retry): {Trunc(res.LastTransientError ?? "")}");
                     break;
 
                 case BatchOutcome.Fatal:
-                    ctx.Failed += ids.Length;
+                    ctx.Failed += count;
                     ctx.FailedIds.AddRange(ids);
                     ctx.Fatal = true;
                     ctx.FatalError ??= res.FatalError ?? "unknown fatal";
@@ -366,7 +411,7 @@ public sealed class GenerationEngine : IHostedService
         {
             case BatchOutcome.Committed:
             case BatchOutcome.AlreadyCommitted:
-                _metrics.MessagesWritten.Add(ids.Length);
+                _metrics.MessagesWritten.Add(count);
                 _metrics.BytesWritten.Add(bodyBytes);
                 _metrics.BatchDurationMs.Record(res.BatchDurationMs);
                 if (res.Outcome == BatchOutcome.Committed)
@@ -383,7 +428,7 @@ public sealed class GenerationEngine : IHostedService
 
         if (res.Outcome == BatchOutcome.Fatal)
             _logger.LogError("Прогон {RunId}: фатальная ошибка записи батча ({Count} сообщений): {Error}",
-                ctx.Profile.RunId, ids.Length, res.FatalError);
+                ctx.Profile.RunId, count, res.FatalError);
     }
 
     private void FinalizeRun(RunContext ctx)
@@ -392,7 +437,7 @@ public sealed class GenerationEngine : IHostedService
         DateTimeOffset finished;
         long written, bytes, dispatched, alreadyCommitted, ambiguous, failed;
         int batches, commits, reconnects;
-        List<Guid> writtenIds, ambiguousIds, failedIds;
+        List<string> writtenIds, ambiguousIds, failedIds;
         List<double> commitMs, batchMs;
         List<string> errors;
         string? fatalError;
@@ -503,9 +548,9 @@ public sealed class GenerationEngine : IHostedService
         public long Dispatched, DispatchedBytes, Written, Bytes, AlreadyCommitted, Ambiguous, Failed;
         public int Batches, Commits, Reconnects;
 
-        public readonly List<Guid> WrittenIds = new();
-        public readonly List<Guid> AmbiguousIds = new();
-        public readonly List<Guid> FailedIds = new();
+        public readonly List<string> WrittenIds = new();
+        public readonly List<string> AmbiguousIds = new();
+        public readonly List<string> FailedIds = new();
         public readonly List<double> CommitMs = new();
         public readonly List<double> BatchMs = new();
         public readonly List<string> ErrorMessages = new();

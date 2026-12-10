@@ -213,5 +213,5 @@ public static class PgOutputParser
         return names;
     }
 
-    private sealed record PendingEvent(Guid Id, string Topic, string BodyJson, DateTimeOffset CreatedAtUtc);
+    private sealed record PendingEvent(string Id, string Topic, string BodyJson, DateTimeOffset CreatedAtUtc);
 }

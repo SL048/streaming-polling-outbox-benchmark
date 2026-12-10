@@ -82,7 +82,7 @@ public sealed class OutboxRowParserTests
             "2026-10-17 06:42:11.123456+00",
             xid: 42);
 
-        message.Id.ShouldBe(id);
+        message.Id.ShouldBe(id.ToString());
         message.Topic.ShouldBe("outbox.events");
         message.BodyJson.ShouldBe("{\"runId\":\"...\"}");
         message.CreatedAtUtc.ShouldBe(new DateTimeOffset(2026, 10, 17, 6, 42, 11, 123, 456, TimeSpan.Zero));

@@ -9,6 +9,8 @@ namespace CdcCommon;
 /// body вставляется как есть (jsonb уже валидный JSON — без экранирования строки),
 /// timestamp — UTC created_at в формате ISO-8601 с миллисекундами (по нему
 /// считается end-to-end latency).
+/// id — строковая идентичность сообщения (UUID у слотовых arm, десятичный bigint
+/// у table-polling): тип id не фиксирован, валидатор сравнивает строки как есть.
 /// </summary>
 public static class Envelope
 {
@@ -31,7 +33,7 @@ public static class Envelope
     /// <summary>
     /// Разбор конверта, записанного в Kafka (использует KafkaValidator, этап 7;
     /// CDC-сервисы не вызывают). Строгий: все четыре поля обязательны, id —
-    /// валидный Guid, timestamp — UTC. Любая структурная проблема → false.
+    /// непустая строка, timestamp — UTC. Любая структурная проблема → false.
     /// </summary>
     public static bool TryParse(ReadOnlySpan<byte> envelope, out ConsumedMessage? message)
     {
@@ -44,7 +46,8 @@ public static class Envelope
                 return false;
             if (root.TryGetProperty("id", out var idEl) is false || idEl.ValueKind != JsonValueKind.String)
                 return false;
-            if (Guid.TryParse(idEl.GetString(), out var id) is false)
+            var id = idEl.GetString();
+            if (string.IsNullOrEmpty(id))
                 return false;
             if (root.TryGetProperty("topic", out var topicEl) is false || topicEl.ValueKind != JsonValueKind.String)
                 return false;
@@ -72,4 +75,4 @@ public static class Envelope
 }
 
 /// <summary>Конверт, разобранный из записи Kafka (без LSN/xid — их в конверте нет).</summary>
-public sealed record ConsumedMessage(Guid Id, string Topic, string BodyJson, DateTimeOffset TimestampUtc);
+public sealed record ConsumedMessage(string Id, string Topic, string BodyJson, DateTimeOffset TimestampUtc);

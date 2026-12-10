@@ -15,3 +15,6 @@ results/raw/
 
 # Логи и state конфигурационных серий bench-runner (сырые артефакты, как results/raw)
 bench-runner/logs/
+
+# ad-hoc лог compose (создаётся вручную при отладке стенда)
+compose-up.log

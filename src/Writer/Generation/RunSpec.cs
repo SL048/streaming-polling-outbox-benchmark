@@ -21,7 +21,9 @@ public sealed class RunSpec
     /// <summary>
     /// insertDelete (дефолт: INSERT+DELETE в одной транзакции, таблица пустая,
     /// сообщение живёт в WAL) | insertOnly (строки остаются в таблице — читает
-    /// их arm competing через DELETE … SKIP LOCKED … RETURNING).
+    /// их arm competing через DELETE … SKIP LOCKED … RETURNING) | insertOnlyPolling
+    /// (строки остаются в public.outbox_messages_polling, id выдаёт БД, читает
+    /// arm table-polling) | walEmit (pg_logical_emit_message + SuperFrame).
     /// </summary>
     public string? WriteMode { get; set; }
 }
@@ -40,7 +42,7 @@ public sealed record LoadProfile
     public required int Parallelism { get; init; }
     public required int BatchSize { get; init; }
 
-    /// <summary>insertDelete | insertOnly (см. WriteModes): определяет, удаляет ли Writer строки сам.</summary>
+    /// <summary>insertDelete | insertOnly | walEmit | insertOnlyPolling (см. WriteModes): определяет, как и куда Writer пишет строки.</summary>
     public required string WriteMode { get; init; }
     public int? TotalMessages { get; init; }
     public long? TotalPayloadBytes { get; init; }
@@ -62,6 +64,8 @@ public sealed record LoadProfile
             ? WriteModes.InsertDelete
             : string.Equals(rawWriteMode, WriteModes.WalEmit, StringComparison.OrdinalIgnoreCase)
             ? WriteModes.WalEmit
+            : string.Equals(rawWriteMode, WriteModes.InsertOnlyPolling, StringComparison.OrdinalIgnoreCase)
+            ? WriteModes.InsertOnlyPolling
             : rawWriteMode; // нестандартное значение — попадёт в ошибку валидации ниже как есть
         var profile = new LoadProfile
         {
@@ -77,8 +81,8 @@ public sealed record LoadProfile
             RunUntilStopped = r?.RunUntilStopped ?? d.RunUntilStopped,
         };
 
-        if (profile.WriteMode is not (WriteModes.InsertDelete or WriteModes.InsertOnly or WriteModes.WalEmit))
-            errors.Add($"writeMode должен быть '{WriteModes.InsertDelete}', '{WriteModes.InsertOnly}' или '{WriteModes.WalEmit}', получено '{profile.WriteMode}'");
+        if (profile.WriteMode is not (WriteModes.InsertDelete or WriteModes.InsertOnly or WriteModes.WalEmit or WriteModes.InsertOnlyPolling))
+            errors.Add($"writeMode должен быть '{WriteModes.InsertDelete}', '{WriteModes.InsertOnly}', '{WriteModes.WalEmit}' или '{WriteModes.InsertOnlyPolling}', получено '{profile.WriteMode}'");
         if (profile.MessageSizeBytes is < 1 or > 10_000_000)
             errors.Add($"messageSizeBytes должен быть в [1..10000000], получено {profile.MessageSizeBytes}");
         if (profile.Parallelism is < 1 or > 64)
