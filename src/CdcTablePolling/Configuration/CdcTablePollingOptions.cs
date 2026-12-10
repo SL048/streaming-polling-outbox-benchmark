@@ -8,9 +8,10 @@ namespace CdcTablePolling.Configuration;
 /// с отсечкой pg_snapshot_xmin, публикует в Kafka и сохраняет позицию только после
 /// подтверждённой доставки пачки (at-least-once). Слот и publication не используются.
 ///   Polling.BatchSize        — LIMIT пачки;
-///   Polling.PollIntervalMs   — пауза между неполными пачками (пустой опрос);
 ///   Polling.PartitionId      — идентификатор партиции в состоянии (в прогоне 0);
 ///   Kafka.BatchSize          — прикладной чанк публикации внутри пачки.
+/// Паузы для пустых опросов — фиксированная лестница IdleBackoff (10→50→100→150→200 мс),
+/// конфигурировать её нечем: это свойство реализации, а не нагрузочный параметр.
 /// </summary>
 public sealed class CdcTablePollingOptions
 {
@@ -49,13 +50,9 @@ public sealed class PollingOptions
 {
     public int BatchSize { get; set; } = 1000;
 
-    public int PollIntervalMs { get; set; } = 100;
-
     public int PartitionId { get; set; }
 
     public int ClampBatchSize() => Math.Clamp(BatchSize, 1, 10_000);
-
-    public int ClampPollIntervalMs() => Math.Clamp(PollIntervalMs, 1, 60_000);
 }
 
 public sealed class RetryOptions

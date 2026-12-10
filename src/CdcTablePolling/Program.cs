@@ -34,10 +34,11 @@ var app = builder.Build();
 
 var cfg = app.Services.GetRequiredService<IOptions<CdcTablePollingOptions>>().Value;
 app.Logger.LogInformation(
-    "CDC table-polling запускается; режим подключения: {Mode}; brokers: {Brokers}; БД: {Db} user={User} passSet={PassSet}; batch={Batch} pollIntervalMs={Interval} partition={Partition}",
+    "CDC table-polling запускается; режим подключения: {Mode}; brokers: {Brokers}; БД: {Db} user={User} passSet={PassSet}; batch={Batch} idleBackoffMs={Backoff} activeWindowMs={Window} partition={Partition}",
     cfg.Connection.Mode, cfg.Kafka.Brokers, cfg.Connection.Database.Name,
     cfg.Connection.Database.Username, !string.IsNullOrEmpty(cfg.Connection.Database.Password),
-    cfg.Polling.ClampBatchSize(), cfg.Polling.ClampPollIntervalMs(), cfg.Polling.PartitionId);
+    cfg.Polling.ClampBatchSize(), string.Join('/', IdleBackoff.LadderMs),
+    (int)IdleBackoff.ActiveWindow.TotalMilliseconds, cfg.Polling.PartitionId);
 
 // ---------- Наблюдение ----------
 

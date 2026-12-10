@@ -215,12 +215,15 @@ RETURNING 1
 ## 7. Сервис арм'ы
 
 - Один процесс, один читатель, один `partition_id` (значение `0`).
-- Конфигурация: `POLLING_BATCH_SIZE` (по умолчанию 1000), `POLLING_POLL_INTERVAL_MS`
-  (по умолчанию 100; свип 50/100/1000), `POLLING_PARTITION_ID` (0), HTTP-порт по
-  конвенции стенда.
+- Конфигурация: `POLLING_BATCH_SIZE` (по умолчанию 1000), `POLLING_PARTITION_ID` (0),
+  HTTP-порт по конвенции стенда. Пауза между опросами не конфигурируется: она адаптивная,
+  включается только на пустой результат и **гейтится по времени с последних данных**:
+  поток активен (данные были меньше 2 с назад) — пустой опрос ждёт 10 мс без эскалации;
+  тишина дольше 2 с — лестница 50 → 100 → 150 → 200 мс (потолок). После непустой пачки
+  паузы нет, ступень и окно сбрасываются.
 - Цикл: прочитать пачку → опубликовать (`acks=all`, идемпотентный продюсер) →
-  `TryAdvanceAsync` → при неполной пачке пауза `POLL_INTERVAL_MS`, при полной — сразу
-  следующий цикл.
+  `TryAdvanceAsync` → сразу следующий цикл; пауза (10→200 мс по лестнице) только если
+  пачка пустая.
 - State API (форма как у других арм'): состояние, счётчики `messagesRead`/`messagesPublished`/
   `errors`, `lastProcessed {transactionId, messageId}`, e2e-процентили, латентность цикла.
 - Метрики: `table_polling_*` (read/published/errors/last_processed_message_id/
@@ -232,8 +235,8 @@ RETURNING 1
    Writer получает режим `insertOnlyPolling` без изменения прочих режимов.
 2. `scripts/test/benchmark.sh --arm table-polling` — переключение арм'ы, `wipe` между
    циклами A/B, сценарии s1–s5 без изменений.
-3. `bench-runner/run-sweep.sh` — строки для арм'ы: свип по `POLLING_BATCH_SIZE` ×
-   `POLLING_POLL_INTERVAL_MS`; `make-sweep-summary.py` пересобирает `sweep-summary.md`.
+3. `bench-runner/run-sweep.sh` — строки для арм'ы: свип по `POLLING_BATCH_SIZE`
+   (пауза не параметр — она адаптивная); `make-sweep-summary.py` пересобирает `sweep-summary.md`.
 4. Артефакты и вердикт — общие: `result.json`, `timeseries.csv`, `docker-stats`, вердикт
    валидатора; отчёт арм'ы — `results/benchmark/benchmark-tablepolling-b<batch>.json`.
 5. README: раздел арм'ы + строка в таблице результатов; `docs/deviations.md`: запись о

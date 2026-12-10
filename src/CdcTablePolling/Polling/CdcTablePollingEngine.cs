@@ -32,6 +32,8 @@ public sealed class CdcTablePollingEngine : BackgroundService
 
     private readonly object _sync = new();
     private readonly Queue<double> _e2eWindow = new();
+    private readonly IdleBackoff _idleBackoff = new();
+    private DateTimeOffset _lastDataAtUtc = DateTimeOffset.MinValue;
 
     private OutboxPollingState? _cursor;
     private string _state = "starting";
@@ -135,7 +137,6 @@ public sealed class CdcTablePollingEngine : BackgroundService
     private async Task RunCycleAsync(CancellationToken ct)
     {
         var cursor = _cursor ?? throw new InvalidOperationException("курсор не инициализирован");
-        var batchSize = _options.Polling.ClampBatchSize();
 
         var readStarted = Stopwatch.GetTimestamp();
         var batch = await _reader.ReadBatchAsync(cursor, ct);
@@ -150,9 +151,16 @@ public sealed class CdcTablePollingEngine : BackgroundService
 
         if (batch.Count == 0)
         {
-            await Task.Delay(_options.Polling.ClampPollIntervalMs(), ct);
+            // Пустой опрос: очередь разобрана (или ближайшая транзакция ещё не закоммичена —
+            // её строки не видны из-за отсечки по xmin). Пауза зависит от того, как давно
+            // были данные: активный поток — 10 мс, реальный простой — лестница до 200 мс.
+            var sinceLastData = DateTimeOffset.UtcNow - _lastDataAtUtc;
+            await Task.Delay(_idleBackoff.NextDelayMs(sinceLastData), ct);
             return;
         }
+
+        _lastDataAtUtc = DateTimeOffset.UtcNow;
+        _idleBackoff.Reset();
 
         _metrics.ReadBatchDurationMs.Record(readMs);
         _metrics.MessagesRead.Add(batch.Count);
@@ -180,10 +188,9 @@ public sealed class CdcTablePollingEngine : BackgroundService
 
         _cursor = next;
 
-        if (batch.Count < batchSize)
-        {
-            await Task.Delay(_options.Polling.ClampPollIntervalMs(), ct);
-        }
+        // Паузы после непустой пачки НЕТ намеренно: строки были, значит следующий
+        // диапазон, скорее всего, тоже непустой — читаем сразу и не добавляем
+        // к латентности фиксированный интервал.
     }
 
     private async Task PublishAsync(IReadOnlyList<PollingOutboxMessage> batch, CancellationToken ct)
@@ -342,7 +349,8 @@ public sealed class CdcTablePollingEngine : BackgroundService
             {
                 ConnectionMode = _options.Connection.Mode,
                 BatchSize = _options.Polling.ClampBatchSize(),
-                PollIntervalMs = _options.Polling.ClampPollIntervalMs(),
+                IdleBackoffLadderMs = IdleBackoff.LadderMs,
+                IdleBackoffActiveWindowMs = (int)IdleBackoff.ActiveWindow.TotalMilliseconds,
                 PartitionId = _options.Polling.PartitionId,
                 KafkaBatchSize = _options.Kafka.ClampBatchSize(),
                 KafkaTopic = _options.Kafka.Topic,

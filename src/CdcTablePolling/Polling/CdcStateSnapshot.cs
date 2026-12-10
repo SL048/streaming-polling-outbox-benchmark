@@ -39,7 +39,8 @@ public sealed class ConfigEcho
 {
     public string ConnectionMode { get; init; } = "";
     public int BatchSize { get; init; }
-    public int PollIntervalMs { get; init; }
+    public int[] IdleBackoffLadderMs { get; init; } = [];
+    public int IdleBackoffActiveWindowMs { get; init; }
     public int PartitionId { get; init; }
     public int KafkaBatchSize { get; init; }
     public string KafkaTopic { get; init; } = "";

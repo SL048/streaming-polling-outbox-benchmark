@@ -22,4 +22,9 @@
     <ProjectReference Include="..\CdcKafka\CdcKafka.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Юнит-тесты арм'и проверяют внутренний IdleBackoff (лестницу пауз). -->
+    <InternalsVisibleTo Include="CdcTablePolling.UnitTests" />
+  </ItemGroup>
+
 </Project>

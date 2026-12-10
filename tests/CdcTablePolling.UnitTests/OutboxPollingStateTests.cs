@@ -3,7 +3,6 @@ using CdcTablePolling.Polling;
 using CdcTablePolling.State;
 using Shouldly;
 using Xunit;
-
 namespace CdcTablePolling.UnitTests;
 
 /// <summary>
@@ -93,6 +92,39 @@ public sealed class OutboxPollingStateTests
             sql.ShouldNotContain("::text");
             sql.ShouldNotContain("::xid8");
         }
+    }
+
+    [Fact]
+    public void IdleBackoff_ActiveStream_WaitsTenMsWithoutEscalation()
+    {
+        var backoff = new IdleBackoff();
+
+        for (var i = 0; i < 5; i++)
+            backoff.NextDelayMs(TimeSpan.FromMilliseconds(100)).ShouldBe(10);
+    }
+
+    [Fact]
+    public void IdleBackoff_IdleStream_UsesLadderCappedAt200()
+    {
+        var backoff = new IdleBackoff();
+        var idle = TimeSpan.FromSeconds(3);
+
+        var delays = Enumerable.Range(0, 6).Select(_ => backoff.NextDelayMs(idle)).ToArray();
+
+        delays.ShouldBe(new[] { 50, 100, 150, 200, 200, 200 });
+    }
+
+    [Fact]
+    public void IdleBackoff_DataResetsLadderAndWindow()
+    {
+        var backoff = new IdleBackoff();
+        var idle = TimeSpan.FromSeconds(3);
+        backoff.NextDelayMs(idle); // 50
+        backoff.NextDelayMs(idle); // 100
+
+        backoff.Reset();
+        backoff.NextDelayMs(TimeSpan.FromMilliseconds(10)).ShouldBe(10);
+        backoff.NextDelayMs(idle).ShouldBe(50);
     }
 
     private static string ConstantOf(Type type, string name) =>
